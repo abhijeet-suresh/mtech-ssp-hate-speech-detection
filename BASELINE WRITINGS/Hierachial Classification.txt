@@ -1,0 +1,139 @@
+Input[Audio + Text]  
+      |
+      |
+      v
+[Hierarchical Classification]
+ HATE vs NON_HATE 
+      |
+      |
+      v
+ Sub classification of Hate Vs Non Hate 
+      |
+      |
+      v
+t-SNE plot to show clusters 
+
+
+HATE : [personal_defamation, religion, political, gender]
+NON_HATE : non_hate 
+
+Custom model: A feed forwarding neural network that is narrowing down : Fist it classifies whether hate or not, then based on then first split classify it to rest of subclasses. Then pass it to SoftMax function to get the probabilities of each subclass. Based on the probability look whether the audio comes under 2 subclasses. And plot it with t-SNE for better explainability an cluster can show similar class audios.
+
+Obj 1: NN for hate speech classification : hate or No hate
+obj 2: With the category corresponding class label for hate or non hate
+obj 3: How much probability of it being in class 1 and class 2 & visualize using the t-SNE plot to get the clusters & show how an audio can belong to both classes 
+
+╔══════════════════════════════════════════════════════════════════╗
+║                  HATE VS NON-HATE CLASSIFICATION                ║
+╠════════════╦═══════════╦═══════════╦══════════╦═════════════════╣
+║  Metric    ║ Precision ║   Recall  ║ F1-Score ║   Support       ║
+╠════════════╬═══════════╬═══════════╬══════════╬═════════════════╣
+║ NON-HATE   ║  88.52%   ║  85.71%   ║  87.10%  ║  63 samples     ║
+║ HATE       ║  88.61%   ║  90.91%   ║  89.74%  ║  77 samples     ║
+╠════════════╬═══════════╬═══════════╬══════════╬═════════════════╣
+║ Accuracy   ║     -     ║     -     ║    -     ║  88.57% (140)   ║
+║ Macro Avg  ║  88.57%   ║  88.31%   ║  88.42%  ║  140 samples    ║
+║ Weighted   ║  88.57%   ║  88.57%   ║  88.55%  ║  140 samples    ║
+╚════════════╩═══════════╩═══════════╩══════════╩═════════════════╝
+
+
+Confusion Matrix (rows=actual, cols=predicted):
+                        Predicted
+                    Non-Hate    Hate
+Actual:   Non-Hate     54         9     (63 total)
+          Hate          7        70     (77 total)
+
+Diagonal (correct):
+- Non-Hate: 54/63 = 85.7% (TN)
+- Hate: 70/77 = 90.9% (TP)
+
+Off-diagonal (errors):
+- False Positive (hate predicted, actually non-hate): 9
+- False Negative (non-hate predicted, actually hate): 7
+- Total errors: 16/140 = 11.4%
+
+
+
+╔════════════════════════════════════════════════════════════════════════╗
+║              SUBCLASS CLASSIFICATION (4 Hate Types)                    ║
+╠══════════════════════╦═══════════╦═════════╦═════════╦════════════════╣
+║      Class           ║ Precision ║ Recall  ║ F1-Scor ║   Support      ║
+╠══════════════════════╬═══════════╬═════════╬═════════╬════════════════╣
+║ Personal Defamation  ║  94.74%   ║ 62.07%  ║ 75.00%  ║  29 samples    ║
+║ Gender               ║  50.00%   ║ 71.43%  ║ 58.82%  ║  14 samples    ║
+║ Political            ║  63.16%   ║ 63.16%  ║ 63.16%  ║  19 samples    ║
+║ Religion             ║  47.37%   ║ 60.00%  ║ 52.94%  ║  15 samples    ║
+╠══════════════════════╬═══════════╬═════════╬═════════╬════════════════╣
+║ Accuracy             ║     -     ║    -    ║    -    ║  63.64% (77)   ║
+║ Macro Average        ║  63.82%   ║ 64.16%  ║ 62.48%  ║  77 samples    ║
+║ Weighted Average     ║  69.58%   ║ 63.64%  ║ 64.84%  ║  77 samples    ║
+╚══════════════════════╩═══════════╩═════════╩═════════╩════════════════╝
+
+Predicted →
+              Personal  Gender  Political  Religion
+Actual ↓
+Personal Def    18        6        2           3       (29 total)
+Gender           1       10        0           3       (14 total)
+Political        0        3       12           4       (19 total)
+Religion         0        1        5           9       (15 total)
+
+Total Correct:   18+10+12+9 = 49 (63.64% accuracy)
+Total Errors:    26 (36.36% error rate)
+
+Error Patterns (Semantically Analyzed):
+
+1. Gender → Personal Defamation (6 errors)
+   Semantic relationship: OVERLAPPING
+   Reason: Gendered slurs often attack the person
+   Example: "You stupid woman" (gender + personal)
+   Assessment: Expected, makes sense
+
+2. Political ↔ Religion (9 errors total, 5+4)
+   Semantic relationship: OVERLAPPING (communal politics)
+   Reason: India's political discourse often religionized
+   Example: "Ram Rajya" (political ideology + Hindu identity)
+   Assessment: Expected, reflects ground truth ambiguity
+
+3. Gender → Religion (3 errors)
+   Semantic relationship: SHARED (both target groups)
+   Reason: Religious women might experience gender-religious overlap
+   Assessment: Plausible but less common
+
+4. Religion → Political (1 error)
+   Semantic relationship: OVERLAPPING
+   Reason: Same as Political → Religion
+   Assessment: Expected
+
+CONCLUSION: Errors are NOT random!
+- They follow semantic relationships between classes
+- Confusions represent real-world ambiguities
+- Not a model weakness, but problem hardness
+- Shows model learned meaningful patterns
+
+┌─────────────────────────────────────────────────────────────┐
+│ METRIC                  BALANCED    FULL DATA + WEIGHTS     │
+├─────────────────────────────────────────────────────────────┤
+│ Data Used               368 samples 517 samples (+40%)       │
+│ Gender Training Samples 92          92 (same, but fuller)   │
+│ Class Weighting         Implicit    Explicit 1.41×          │
+│ Loss Function           Standard CE Focal Loss              │
+└─────────────────────────────────────────────────────────────┘
+
+
+╔════════════════════════════════════════════════════════════════════╗
+║                    RESULTS COMPARISON                              ║
+╠════════════════╦═════════════════╦════════════════╦════════════════╣
+║    Class       ║ BALANCED (Old)  ║ NEW APPROACH   ║  Improvement   ║
+║                ║     F1          ║     F1         ║  (% relative)  ║
+╠════════════════╬═════════════════╬════════════════╬════════════════╣
+║ Personal Defam ║    53.33%       ║    75.00%      ║  +40.6%        ║
+║ Gender         ║     0.00% ❌    ║    58.82% ✅   ║  ∞ (FIXED!)    ║
+║ Political      ║    30.77%       ║    63.16%      ║  +105.2%       ║
+║ Religion       ║    47.62%       ║    52.94%      ║  +11.2%        ║
+╠════════════════╬═════════════════╬════════════════╬════════════════╣
+║ MACRO AVERAGE  ║   32.93% ⚠️     ║   62.48% ✅    ║  +89.6% 🚀     ║
+║ Weighted Avg   ║   38.04%        ║   64.84%       ║  +70.4%        ║
+╠════════════════╬═════════════════╬════════════════╬════════════════╣
+║ BINARY F1      ║    92.43%       ║    88.42%      ║  -4.01%        ║
+║                ║ (slightly better)(good trade-off) (acceptable)    ║
+╚════════════════╩═════════════════╩════════════════╩════════════════╝

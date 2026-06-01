@@ -1,0 +1,38 @@
+# Dataset - not committed (requires license agreement)
+hatespeech_multi_lang/
+DATASETS/
+
+# Model weights (too large for GitHub)
+*.pth
+*.pt
+
+# Cache files
+*.pkl
+*.cache
+
+# Jupyter auto-saves
+.ipynb_checkpoints/
+*/.ipynb_checkpoints/
+
+# Older draft notebooks excluded from repo
+BASELINE WRITINGS/clauHie.ipynb
+BASELINE WRITINGS/clauHie1.ipynb
+BASELINE WRITINGS/clauHie2.ipynb
+TUTORIALS/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.env
+venv/
+
+# AI-generated images not relevant to project
+*.webp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Lock files
+*.lock

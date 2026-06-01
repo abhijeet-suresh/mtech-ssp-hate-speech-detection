@@ -1,0 +1,285 @@
+# =========================================================
+# COMPLETE HIERARCHICAL MULTIMODAL HATE SPEECH PIPELINE
+# (CPU Wav2Vec + GPU Classifier)
+# =========================================================
+
+import os
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+import torchaudio
+import matplotlib.pyplot as plt
+
+from torch.utils.data import Dataset, DataLoader
+from transformers import Wav2Vec2Model, AutoModel, AutoTokenizer
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import classification_report
+from sklearn.manifold import TSNE
+from sklearn.decomposition import PCA
+
+# ---------------- CONFIG ----------------
+EXCEL_PATH = r"PATH_TO_TRANSCRIPT.xlsx"
+AUDIO_DIR = r"PATH_TO_AUDIO_FOLDER"
+SAMPLES_PER_CLASS = 60
+MAX_AUDIO_LEN = 16000 * 5   # 5 seconds
+BATCH_SIZE = 2
+EPOCHS = 5
+LR = 2e-5
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print("Device:", device)
+
+# ---------------- LABEL MAPS ----------------
+BINARY_LABEL_MAP = {"NON_HATE": 0, "HATE": 1}
+SUBCLASS_LABEL_MAP = {
+    "personal_defamation": 0,
+    "gender": 1,
+    "political": 2,
+    "religion": 3,
+    "non_hate": -1
+}
+
+# ---------------- LOAD + EDA ----------------
+df = pd.read_excel(EXCEL_PATH)
+
+print("\nOriginal distribution:")
+print(df["Class_Label_Full"].value_counts())
+
+df["Class_Label_Full"].value_counts().plot(kind="bar", title="Original Distribution")
+plt.show()
+
+# ---------------- BALANCED SAMPLING (60 PER CLASS) ----------------
+balanced_df = (
+    df.groupby("Class_Label_Full", group_keys=False)
+      .apply(lambda x: x.sample(n=min(len(x), SAMPLES_PER_CLASS), random_state=42))
+      .reset_index(drop=True)
+)
+
+print("\nBalanced distribution:")
+print(balanced_df["Class_Label_Full"].value_counts())
+
+balanced_df["Class_Label_Full"].value_counts().plot(
+    kind="bar", title="Balanced Distribution (60 per class)"
+)
+plt.show()
+
+# ---------------- TRAIN / VAL / TEST SPLIT ----------------
+train_df, temp_df = train_test_split(
+    balanced_df, test_size=0.2,
+    stratify=balanced_df["Class_Label_Full"], random_state=42
+)
+
+val_df, test_df = train_test_split(
+    temp_df, test_size=0.5,
+    stratify=temp_df["Class_Label_Full"], random_state=42
+)
+
+print("Train:", len(train_df), "Val:", len(val_df), "Test:", len(test_df))
+
+# ---------------- DATASET ----------------
+class HateSpeechDataset(Dataset):
+    def __init__(self, df, audio_dir, tokenizer):
+        self.df = df.reset_index(drop=True)
+        self.audio_dir = audio_dir
+        self.tokenizer = tokenizer
+
+    def __len__(self):
+        return len(self.df)
+
+    def __getitem__(self, idx):
+        row = self.df.iloc[idx]
+
+        wav, sr = torchaudio.load(
+            os.path.join(self.audio_dir, row["File_Name"] + ".wav")
+        )
+
+        if wav.shape[0] > 1:
+            wav = wav.mean(dim=0)
+        wav = wav.squeeze(0)
+
+        if wav.shape[0] > MAX_AUDIO_LEN:
+            wav = wav[:MAX_AUDIO_LEN]
+
+        if sr != 16000:
+            wav = torchaudio.functional.resample(wav, sr, 16000)
+
+        text = self.tokenizer(
+            row["Transcript"],
+            truncation=True,
+            padding="max_length",
+            max_length=128,
+            return_tensors="pt"
+        )
+
+        return {
+            "audio": wav,
+            "input_ids": text["input_ids"].squeeze(0),
+            "attention_mask": text["attention_mask"].squeeze(0),
+            "y_binary": torch.tensor(BINARY_LABEL_MAP[row["Master_Label"]]),
+            "y_subclass": torch.tensor(
+                max(SUBCLASS_LABEL_MAP[row["Class_Label_Full"]], 0)
+            )
+        }
+
+def collate_fn(batch):
+    audio = torch.nn.utils.rnn.pad_sequence(
+        [b["audio"] for b in batch], batch_first=True
+    )
+    return {
+        "audio": audio,  # CPU
+        "input_ids": torch.stack([b["input_ids"] for b in batch]).to(device),
+        "attention_mask": torch.stack([b["attention_mask"] for b in batch]).to(device),
+        "y_binary": torch.stack([b["y_binary"] for b in batch]).to(device),
+        "y_subclass": torch.stack([b["y_subclass"] for b in batch]).to(device)
+    }
+
+tokenizer = AutoTokenizer.from_pretrained("ai4bharat/indic-bert")
+
+train_loader = DataLoader(
+    HateSpeechDataset(train_df, AUDIO_DIR, tokenizer),
+    batch_size=BATCH_SIZE, shuffle=True, collate_fn=collate_fn
+)
+val_loader = DataLoader(
+    HateSpeechDataset(val_df, AUDIO_DIR, tokenizer),
+    batch_size=BATCH_SIZE, shuffle=False, collate_fn=collate_fn
+)
+test_loader = DataLoader(
+    HateSpeechDataset(test_df, AUDIO_DIR, tokenizer),
+    batch_size=BATCH_SIZE, shuffle=False, collate_fn=collate_fn
+)
+
+# ---------------- MODEL (YOUR ARCHITECTURE) ----------------
+class AudioEncoder(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.model = Wav2Vec2Model.from_pretrained("facebook/wav2vec2-base")
+        self.model.eval()
+        for p in self.model.parameters():
+            p.requires_grad = False
+
+    def forward(self, x):
+        with torch.no_grad():
+            return self.model(x).last_hidden_state
+
+class TextEncoder(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.model = AutoModel.from_pretrained("ai4bharat/indic-bert")
+
+    def forward(self, ids, mask):
+        return self.model(input_ids=ids, attention_mask=mask).last_hidden_state
+
+class BiCrossAttention(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.a2t = nn.MultiheadAttention(768, 4, batch_first=True)
+        self.t2a = nn.MultiheadAttention(768, 4, batch_first=True)
+
+    def forward(self, a, t):
+        a2t, _ = self.a2t(a, t, t)
+        t2a, _ = self.t2a(t, a, a)
+        return a2t, t2a
+
+class SharedEmbedding(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.fc = nn.Sequential(
+            nn.Linear(768 * 2, 256),
+            nn.ReLU(),
+            nn.Dropout(0.3)
+        )
+
+    def forward(self, a2t, t2a):
+        return self.fc(torch.cat([a2t.mean(1), t2a.mean(1)], dim=1))
+
+class BinaryHead(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.fc = nn.Linear(256, 1)
+
+    def forward(self, x):
+        return torch.sigmoid(self.fc(x))
+
+class SubclassHead(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.attn = nn.MultiheadAttention(256, 4, batch_first=True)
+        self.fc = nn.Sequential(
+            nn.Linear(256, 128),
+            nn.ReLU(),
+            nn.Dropout(0.3),
+            nn.Linear(128, 4)
+        )
+
+    def forward(self, x):
+        x = x.unsqueeze(1)
+        x, _ = self.attn(x, x, x)
+        x = x.squeeze(1)
+        return F.softmax(self.fc(x), dim=-1), x
+
+class HateSpeechModel(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.audio = AudioEncoder()
+        self.text = TextEncoder().to(device)
+        self.cross = BiCrossAttention().to(device)
+        self.shared = SharedEmbedding().to(device)
+        self.binary = BinaryHead().to(device)
+        self.subclass = SubclassHead().to(device)
+
+    def forward(self, audio, ids, mask):
+        a = self.audio(audio)
+        t = self.text(ids, mask)
+        a2t, t2a = self.cross(a, t)
+        shared = self.shared(a2t, t2a)
+        hp = self.binary(shared)
+        sp, emb = self.subclass(shared)
+        return hp, sp, emb
+
+model = HateSpeechModel()
+optimizer = torch.optim.AdamW(model.parameters(), lr=LR)
+
+# ---------------- LOSS ----------------
+bce = nn.BCELoss()
+ce = nn.CrossEntropyLoss(reduction="none")
+
+def hierarchical_loss(hp, sp, yb, ys):
+    bin_loss = bce(hp.squeeze(1), yb.float())
+    sub_loss = ce(sp, ys)
+    mask = yb.float()
+    sub_loss = (sub_loss * mask).sum() / (mask.sum() + 1e-8)
+    return bin_loss + sub_loss
+
+# ---------------- TRAIN / EVAL ----------------
+def train_epoch(loader):
+    model.train()
+    total = 0
+    for b in loader:
+        optimizer.zero_grad()
+        hp, sp, _ = model(b["audio"], b["input_ids"], b["attention_mask"])
+        loss = hierarchical_loss(hp, sp, b["y_binary"], b["y_subclass"])
+        loss.backward()
+        optimizer.step()
+        total += loss.item()
+    return total / len(loader)
+
+def evaluate(loader):
+    model.eval()
+    yt, yp = [], []
+    with torch.no_grad():
+        for b in loader:
+            hp, _, _ = model(b["audio"], b["input_ids"], b["attention_mask"])
+            yp.extend((hp > 0.5).int().cpu().numpy())
+            yt.extend(b["y_binary"].cpu().numpy())
+    print(classification_report(yt, yp))
+
+# ---------------- RUN ----------------
+for e in range(EPOCHS):
+    loss = train_epoch(train_loader)
+    print(f"Epoch {e+1} | Train Loss: {loss:.4f}")
+    evaluate(val_loader)
+
+print("\nFinal Test Performance")
+evaluate(test_loader)

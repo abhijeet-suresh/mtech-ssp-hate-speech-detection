@@ -1,0 +1,26 @@
+BASELINE 1 : For 30/1/2026
+
+✅ uses audio + text
+
+✅ keeps the hierarchical approach (binary → subclass)
+
+✅ avoids cross-attention & heavy engineering
+
+✅ has strict train / val / test split (no overlap)
+
+“We first implement a lightweight hierarchical multimodal baseline using concatenated audio and text embeddings, before introducing cross-modal attention and advanced hierarchical modeling.”
+
+
+Text Embedding (lightweight)
+Audio Feature Vector (lightweight)
+        ↓
+Concatenation
+        ↓
+Dense Layer (shared representation)
+        ↓
+Binary Head (HATE vs NON_HATE)
+        ↓
+Subclass Head (only if HATE)
+
+
+perform speaker independent classification 
